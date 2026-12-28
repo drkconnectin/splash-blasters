@@ -147,21 +147,58 @@
   var canvas = $('view'), cx2d = canvas.getContext('2d', { alpha: false });
   var W = 0, H = 0, DPR = 1;
   var G = { mode: 'lobby', paused: false, t: 0, raceT: 0, count: 0, skis: [], views: [], bolts: [], torps: [], parts: [], rings: [], sharks: [], loose: [], T: null, humans: 1, finished: 0, endT: 0, overT: -1, goT: 0 };
-  var cfg = { humans: 2, track: 0, auto: [null, null, null, null, null, null], device: ['auto', 'auto', 'auto', 'auto', 'auto', 'auto'], touch: null };
+  var cfg = { humans: 2, track: 0, auto: [null, null, null, null, null, null], device: ['auto', 'auto', 'auto', 'auto', 'auto', 'auto'], touch: null, tilt: 'normal', riders: [{}, {}, {}, {}, {}, {}] };
+  /* same-screen tilt presets: degrees that count as level, and degrees that give a full turn */
+  var TILTS = { gentle: { label: 'Gentle', dead: 2, full: 16 }, normal: { label: 'Normal', dead: 3, full: 26 }, strong: { label: 'Strong', dead: 4, full: 42 } };
+  var TILT_ORDER = ['gentle', 'normal', 'strong'];
+  /* what players can pick in the lobby */
+  var TOPS = ['mohawk', 'bunny', 'duck', 'leaf'], TOP_LABEL = { mohawk: 'Mohawk', bunny: 'Bunny', duck: 'Duck', leaf: 'Leaf' };
+  var COLOR_LABEL = { '#ff3b5c': 'Red', '#ffc91f': 'Yellow', '#9b5cff': 'Purple', '#35d66b': 'Green', '#ff7a1f': 'Orange', '#22d3ee': 'Cyan' };
+  var COLORS = Object.keys(COLOR_LABEL), NAME_MAX = 14;
   /* v2 key: older saves could pin a returning visitor to one player */
   var CFG_KEY = 'sb_cfg_v2';
   try {
     var saved = JSON.parse(localStorage.getItem(CFG_KEY) || 'null');
-    if (saved) { if (saved.humans >= 1 && saved.humans <= MAX_HUMANS && saved.humans % 1 === 0) cfg.humans = +saved.humans; cfg.track = clamp(saved.track | 0, 0, 3); if (typeof saved.touch === 'boolean') cfg.touch = saved.touch; }
+    if (saved) { if (saved.humans >= 1 && saved.humans <= MAX_HUMANS && saved.humans % 1 === 0) cfg.humans = +saved.humans; cfg.track = clamp(saved.track | 0, 0, 3); if (typeof saved.touch === 'boolean') cfg.touch = saved.touch;
+      if (TILT_ORDER.indexOf(saved.tilt) >= 0) cfg.tilt = saved.tilt;
+      if (Array.isArray(saved.riders)) cfg.riders = cfg.riders.map(function (_, i) { return cleanRider(saved.riders[i]); }); }
   } catch (e) { /* fresh start */ }
-  function saveCfg() { try { localStorage.setItem(CFG_KEY, JSON.stringify({ humans: cfg.humans, track: cfg.track, touch: cfg.touch })); } catch (e) { /* ignore */ } }
+  function saveCfg() { try { localStorage.setItem(CFG_KEY, JSON.stringify({ humans: cfg.humans, track: cfg.track, touch: cfg.touch, tilt: cfg.tilt, riders: cfg.riders })); } catch (e) { /* ignore */ } }
 
   function rnd(a, b) { return a + Math.random() * (b - a); }
   function pickOf(a) { return a[Math.floor(Math.random() * a.length)]; }
 
+  /* Rider profiles: what each player picked in the lobby, with anything a connected phone sends layered on top.
+     Every field is optional; a missing one falls back to the slot's default. */
+  var phoneRider = [{}, {}, {}, {}, {}, {}], phoneSent = [{}, {}, {}, {}, {}, {}];
+  function cleanName(v) { return typeof v === 'string' ? Array.from(v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim()).slice(0, NAME_MAX).join('').trim() : ''; }
+  function cleanRider(r) {
+    var out = {}, name, color, top;
+    if (!r || typeof r !== 'object') return out;
+    name = cleanName(r.name); color = String(r.color || '').toLowerCase(); top = String(r.top || '').toLowerCase();
+    if (name) out.name = name;
+    if (/^#[0-9a-f]{6}$/.test(color)) out.color = color;
+    if (TOPS.indexOf(top) >= 0) out.top = top;
+    return out;
+  }
+  function riderName(slot) { return phoneRider[slot].name || cfg.riders[slot].name || 'P' + (slot + 1); }
+  function riderLook(slot) {
+    var base = RACERS[slot], color = phoneRider[slot].color || cfg.riders[slot].color || base.color;
+    /* each palette color brings the suit and trim that were designed to go with it */
+    var kit = RACERS.filter(function (r) { return r.color === color; })[0] || base;
+    return { color: color, accent: kit.accent, suit: kit.suit, skin: base.skin, top: phoneRider[slot].top || cfg.riders[slot].top || base.top, hi: shade(color, 0.35), lo: shade(color, -0.22), lo2: shade(color, -0.38) };
+  }
+  function editRider(slot, field, value) {
+    delete phoneRider[slot][field];
+    if (value) cfg.riders[slot][field] = value; else delete cfg.riders[slot][field];
+    saveCfg(); applyRiders();
+  }
+  function applyRiders() { G.skis.forEach(function (k) { if (k.human) { k.name = riderName(k.slot); k.look = riderLook(k.slot); } }); }
+  function esc(v) { return String(v).replace(/[&<>"']/g, function (ch) { return '&#' + ch.charCodeAt(0) + ';'; }); }
+
   function makeSki(slot, human) {
     return {
-      slot: slot, human: human, name: human ? 'P' + (slot + 1) : RACERS[slot].cpu, look: RACERS[slot],
+      slot: slot, human: human, name: human ? riderName(slot) : RACERS[slot].cpu, look: human ? riderLook(slot) : RACERS[slot],
       x: 0, y: 0, z: 0, vz: 0, a: 0, vx: 0, vy: 0, speed: 0, steer: 0, lean: 0, pitch: 0, air: false, airT: 0, flip: 0, flipping: false, ramp: null,
       idx: 0, s: 0, lat: 0, prog: 0, cp: 0, lap: 0, rank: slot + 1, done: false, place: 0, time: 0, lapStart: 0, bestLap: 0,
       score: 0, coins: 0, melons: 0, coinMeter: 0, charge: 0, boost: 0.5, boosting: false, padT: 0, spinT: 0, spinA: 0, safeT: 0, soak: 0, soakT: 0, slowT: 0,
@@ -204,7 +241,7 @@
 
   function newView(slot) {
     var k = G.skis[slot];
-    return { slot: slot, x: 0, y: 0, w: 1, h: 1, yaw: k.a, eye: k.a, cyaw: k.a, camX: k.x, camY: k.y, zoom: 1, look: 0, z: 0, s: k.s, roll: 0, pops: [], drops: [], orbit: 0, banner: null };
+    return { slot: slot, x: 0, y: 0, w: 1, h: 1, yaw: k.a, eye: k.a, cyaw: k.a, camX: k.x, camY: k.y, zoom: 1, look: 0, z: 0, s: k.s, roll: 0, pops: [], drops: [], orbit: 0, banner: null, lift: [] };
   }
 
   /* =====================================================================
@@ -240,6 +277,7 @@
   KEYS.forEach(function (m) { ['up', 'down', 'left', 'right', 'boost', 'shoot'].forEach(function (k) { m[k].forEach(function (c) { GAMEKEYS[c] = 1; }); }); });
   window.addEventListener('keydown', function (e) {
     Sound.unlock();
+    if (typing()) { if (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Escape') document.activeElement.blur(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     down[e.code] = true;
     if (G.mode === 'race') {
@@ -254,12 +292,13 @@
   document.addEventListener('visibilitychange', function () { if (document.hidden && G.mode === 'race') setPause(true); });
   ['pointerdown', 'touchend'].forEach(function (n) { window.addEventListener(n, function () { Sound.unlock(); }, { passive: true }); });
 
+  function typing() { return !!document.activeElement && document.activeElement.tagName === 'INPUT'; }
   function onButton() { return !!document.activeElement && document.activeElement !== document.body; }
   function held(list) { for (var i = 0; i < list.length; i++) if (down[list[i]]) return true; return false; }
 
   /* On-screen pad: drives P1 on the same screen that shows the race. cfg.touch is null until the player picks ON or OFF. */
   var touchPadEnabled = false, touchInset = 0, touchHeld = { left: [], right: [], boost: [], shoot: [] };
-  var tilt = { on: false, pending: false, seen: false, steer: 0, timer: 0 };
+  var tilt = { on: false, pending: false, seen: false, dip: 0, steer: 0, timer: 0 };
   function wantsTouch() { return cfg.touch === null ? 'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth <= 900 : cfg.touch; }
   function touchDown(name) { return touchHeld[name].length > 0; }
   function touchSteer() { return clamp((touchDown('right') ? 1 : 0) - (touchDown('left') ? 1 : 0) + (tilt.on ? tilt.steer : 0), -1, 1); }
@@ -353,18 +392,29 @@
   }
   function onPhones(list, status) {
     var before = phones.filter(function (p) { return p && p.connected !== false; }).map(function (p) { return p.slot; });
-    phones = Array.isArray(list) ? list.map(function (p) { return p && { slot: p.slot, name: p.name, connected: p.connected }; }) : [];
+    phones = Array.isArray(list) ? list.map(function (p) { return p && { slot: p.slot, name: p.name, color: p.color, top: p.top, connected: p.connected }; }) : [];
     if (status) hostState = status;
     phones.forEach(function (p) {
       if (!p || p.connected === false || !(p.slot >= 0 && p.slot < MAX_HUMANS)) return;
       phoneSeen[p.slot] = true;
+      if (before.indexOf(p.slot) < 0) { phoneRider[p.slot] = {}; phoneSent[p.slot] = {}; }
+      phoneProfile(p);
       if (before.indexOf(p.slot) < 0) {
         Sound.play('join'); toast('P' + (p.slot + 1) + ' phone connected!');
         if (G.mode === 'lobby' && p.slot + 1 > cfg.humans) { cfg.humans = p.slot + 1; saveCfg(); }
       }
     });
     before.forEach(function (s) { if (!phoneAt(s)) toast('P' + (s + 1) + ' phone dropped out' + (G.mode === 'race' ? '. Autopilot has the wheel.' : '')); });
-    refreshLobby(); refreshPhonePanel();
+    applyRiders(); refreshLobby(); refreshPhonePanel();
+  }
+  /* A field counts only when it is non-empty and new, so a repeated update cannot undo an edit made in the lobby */
+  function phoneProfile(p) {
+    var got = cleanRider(p);
+    if (/^Player \d+$/.test(got.name)) delete got.name; /* the bridge's stock label, not a chosen name */
+    Object.keys(got).forEach(function (f) {
+      if (phoneSent[p.slot][f] === got[f]) return;
+      phoneSent[p.slot][f] = phoneRider[p.slot][f] = got[f];
+    });
   }
   function startHost() {
     if (!window.PhoneBridge || !window.PhoneBridge.createHost) { hostState = 'missing'; refreshPhonePanel(); return; }
@@ -1256,9 +1306,30 @@
     c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
     post(c, g.x - g.ty * e, g.y + g.tx * e, top + 1, 0.55, ['#ff3fd0', '#4df3ff']); post(c, g.x + g.ty * e, g.y - g.tx * e, top + 1, 0.55, ['#4df3ff', '#ff3fd0']);
   }
-  function dSki(c, k, v) {
-    drawSki(c, k);
-    if (G.mode === 'race' && k.slot !== v.slot && P(k.x, k.y, k.z + 5) && PD < 95) text(c, k.name, PX, PY, clamp(PS * 0.9, 11 * cam.u, 26 * cam.u), k.look.hi, 'center');
+  function dSki(c, k) { drawSki(c, k); }
+  /* Name pills float over the finished scene. Nearest skis get first pick of position; anything that would cover them slides up. */
+  function nameTags(c, v) {
+    var tags = [], u = cam.u;
+    G.skis.forEach(function (k) {
+      if (!P(k.x, k.y, k.z + 5) || PD < 2 || PD > 95) return;
+      var size = clamp(PS * 0.8, Math.max(9, 12 * u), Math.max(10, (k.slot === v.slot ? 16 : 22) * u));
+      c.font = '900 ' + size.toFixed(1) + 'px ' + FONT;
+      var w = c.measureText(k.name).width + size * 1.2, h = size * 1.55;
+      if (PX + w / 2 > 0 && PX - w / 2 < v.w) tags.push({ k: k, d: PD, x: PX, y: PY - h, y0: PY - h, w: w, h: h, size: size });
+    });
+    tags.sort(function (a, b) { return a.d - b.d; });
+    tags.forEach(function (t, i) {
+      for (var j = 0; j < i; j++) {
+        var o = tags[j];
+        if (Math.abs(o.x - t.x) < (o.w + t.w) / 2 + 2 && t.y < o.y + o.h + 2 && t.y + t.h + 2 > o.y) { t.y = o.y - t.h - 3; j = -1; }
+      }
+    });
+    for (var n = tags.length - 1; n >= 0; n--) {
+      var t = tags[n], s = t.k.slot, up = v.lift[s] || 0; v.lift[s] = up += (t.y0 - t.y - up) * 0.2;
+      plate(c, t.x - t.w / 2, t.y0 - up, t.w, t.h, t.h / 2, 'rgba(10,22,54,.84)', t.k.look.color);
+      c.font = '900 ' + t.size.toFixed(1) + 'px ' + FONT; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#fff';
+      c.fillText(t.k.name, t.x, t.y0 - up + t.h * 0.53);
+    }
   }
 
   function setCam(v) {
@@ -1309,7 +1380,8 @@
       var p = G.parts[i]; if (!P(p.x, p.y, p.z) || PD > 130 || PD < 1.6) continue; var f = 1 - p.t / p.life, r = Math.min(p.r * PS * (0.45 + f * 0.75), v.h * 0.045);
       if (r < 0.4 || PX < -r || PX > v.w + r) continue; c.globalAlpha = Math.min(1, f * 1.8) * 0.92; c.fillStyle = p.col; c.beginPath(); c.arc(PX, PY, r, 0, TAU); c.fill();
     }
-    c.globalAlpha = 1; c.restore();
+    c.globalAlpha = 1; if (G.mode === 'race') nameTags(c, v);
+    c.restore();
     if (G.mode === 'race') { speedLines(c, v); lensDrops(c, v); hud(c, v); }
     c.restore();
   }
@@ -1346,7 +1418,10 @@
     /* place */
     text(c, String(k.rank), p, p + 32 * u, 62 * u, MEDAL[k.rank - 1]); c.font = '900 ' + 62 * u + 'px ' + FONT; var rw = c.measureText(String(k.rank)).width;
     text(c, ORD[k.rank - 1], p + rw + 5 * u, p + 16 * u, 22 * u, MEDAL[k.rank - 1]);
-    plate(c, p + rw + 5 * u, p + 31 * u, 32 * u, 20 * u, 7 * u, k.look.color); text(c, k.name, p + rw + 21 * u, p + 41.5 * u, 14 * u, '#fff', 'center', 3 * u);
+    /* the name badge grows with the name but stops short of the coin counter */
+    c.font = '900 ' + 14 * u + 'px ' + FONT;
+    var bdx = p + rw + 5 * u, bdw = clamp(c.measureText(k.name).width + 14 * u, 32 * u, Math.max(32 * u, Math.min(170 * u, w - bdx - p - 74 * u)));
+    plate(c, bdx, p + 31 * u, bdw, 20 * u, 7 * u, k.look.color); text(c, k.name, bdx + bdw / 2, p + 41.5 * u, 14 * u, '#fff', 'center', 3 * u, bdw - 8 * u);
     /* lap and clock */
     text(c, 'LAP ' + clamp(k.lap, 1, LAPS) + '/' + LAPS, p, p + 78 * u, 21 * u, '#fff'); text(c, fmt(k.done ? k.time : G.raceT), p, p + 101 * u, 15 * u, '#cfe9ff');
     /* score, coins, melons */
@@ -1452,6 +1527,15 @@
       '.sb-slot-info{display:flex;flex-direction:column;min-width:0}',
       '.sb-slot-info b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       '.sb-slot-info span{color:#a9e5ff;font-size:.86em}',
+      '.sb-slot.sb-human{flex-direction:column;align-items:stretch}',
+      '.sb-id{display:flex;align-items:center;gap:.4em}',
+      '.sb-id b{flex:0 0 auto}',
+      /* 16px keeps iPhones from zooming the page when the box is tapped */
+      '.sb-name{flex:1 1 0;min-width:0;width:100%;height:36px;padding:0 .5em;border-radius:.5em;border:2px solid rgba(121,237,255,.5);background:rgba(0,16,48,.85);color:#fff;font:inherit;font-size:16px;font-weight:850}',
+      '.sb-name:focus{outline:3px solid #ffe14a;outline-offset:1px}',
+      '.sb-look{display:flex;flex-wrap:wrap;gap:.4em}',
+      '#game .sb-look button{flex:1 1 auto;min-height:36px;display:flex;align-items:center;justify-content:center;gap:.35em}',
+      '#game .sb-look .sb-swatch{flex:0 0 44px;padding:0;border-color:#fff}',
       '#game .sb-mini{min-height:30px;padding:.2em .55em;font-size:.78em;border-radius:.55em}',
       '#game #btn-start-race{flex:0 0 auto;position:sticky;top:0;z-index:1;width:100%;min-height:64px;padding:.6em .5em;font-size:1.3em;line-height:1.15;text-wrap:balance;letter-spacing:.04em;background:linear-gradient(#6dff8f,#18b85a);border-color:#c8ffd6;color:#05361a;box-shadow:0 5px #07592a}',
       '#pause-panel{position:absolute;inset:0;display:grid;place-items:center;background:rgba(2,18,48,.72);z-index:8}',
@@ -1472,6 +1556,16 @@
       '#game .tp-btn[data-down="1"]{transform:scale(.93);filter:brightness(1.35);border-color:#fff}',
       '#game .tp-tilt{pointer-events:auto;min-height:44px;padding:.3em .6em;font-size:12px;line-height:1.15;background:rgba(3,40,94,.62)}',
       '#game .tp-tilt[aria-pressed="true"]{background:#ffe14a;color:#3a1800;border-color:#fff}',
+      '.tp-mid{flex:1 1 0;min-width:0;max-width:250px;display:flex;flex-direction:column;gap:6px;margin:0 auto}',
+      '.tp-mid-row{display:flex;flex-wrap:wrap;gap:6px}',
+      '#game .tp-mid-row button{flex:1 1 70px;min-width:0;padding:.3em .2em;font-size:12px}',
+      '.tp-meter{padding:4px 6px 5px;border-radius:10px;border:2px solid rgba(121,237,255,.7);background:rgba(3,30,76,.78);text-align:center}',
+      '.tp-meter b{display:block;font-size:12px;line-height:1.25;font-weight:900;white-space:nowrap;font-variant-numeric:tabular-nums}',
+      '.tp-bar{position:relative;height:12px;border-radius:6px;overflow:hidden;background:rgba(255,255,255,.2)}',
+      '.tp-bar i{position:absolute;top:0;bottom:0;width:50%;transform:scaleX(0);background:var(--sev,#6dff8f)}',
+      '.tp-bar .tp-l{right:50%;transform-origin:right}',
+      '.tp-bar .tp-r{left:50%;transform-origin:left}',
+      '.tp-bar::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff}',
       /* upright phones stack BOOST over SHOOT so four big buttons and TILT fit across */
       '@media(orientation:portrait) and (max-width:600px){.tp-right{flex-direction:column}#touch-pad{--tp:clamp(60px,23vw,104px)}}',
       '.sb-res-title{margin:0 0 .2em;font-size:1.7em;color:#ffe14a}',
@@ -1521,7 +1615,15 @@
       '<button type="button" class="tp-btn" data-touch="left"><i>\u25C0\uFE0E</i>LEFT</button>' +
       '<button type="button" class="tp-btn" data-touch="right"><i>\u25B6\uFE0E</i>RIGHT</button>' +
     '</div>' +
-    '<button type="button" id="btn-tilt" class="tp-tilt" aria-pressed="false">TILT</button>' +
+    '<div class="tp-mid">' +
+      '<div id="tilt-meter" class="tp-meter" role="meter" aria-label="Turn strength" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">' +
+        '<b>CENTER</b><div class="tp-bar"><i class="tp-l"></i><i class="tp-r"></i></div>' +
+      '</div>' +
+      '<div class="tp-mid-row">' +
+        '<button type="button" id="btn-tilt" class="tp-tilt" aria-pressed="false">TILT</button>' +
+        '<button type="button" id="btn-tilt-sense" class="tp-tilt"></button>' +
+      '</div>' +
+    '</div>' +
     '<div class="tp-group tp-right">' +
       '<button type="button" class="tp-btn tp-boost" data-touch="boost">BOOST</button>' +
       '<button type="button" class="tp-btn tp-shoot" data-touch="shoot">SHOOT</button>' +
@@ -1575,7 +1677,33 @@
     var b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180;
     /* how far the right edge of the picture dips below level, whichever way the phone is held */
     var dip = Math.asin(clamp(Math.cos(b) * Math.sin(g) * Math.cos(turn) + Math.sin(b) * Math.sin(turn), -1, 1)) * 180 / Math.PI;
-    tilt.steer = Math.sign(dip) * clamp((Math.abs(dip) - 3) / 24, 0, 1);
+    tilt.dip = dip; steerFromDip();
+  }
+  function steerFromDip() {
+    var q = TILTS[cfg.tilt];
+    tilt.steer = Math.sign(tilt.dip) * clamp((Math.abs(tilt.dip) - q.dead) / (q.full - q.dead), 0, 1);
+  }
+  function showSense() { $('btn-tilt-sense').textContent = 'Tilt: ' + TILTS[cfg.tilt].label; }
+  showSense();
+  onTap($('btn-tilt-sense'), function () {
+    cfg.tilt = TILT_ORDER[(TILT_ORDER.indexOf(cfg.tilt) + 1) % TILT_ORDER.length];
+    saveCfg(); steerFromDip(); showSense();
+    toast(TILTS[cfg.tilt].label + ' tilt: ' + TILTS[cfg.tilt].full + '\u00B0 is a full turn');
+  });
+
+  /* Shows the steering the pad is really sending, from tilt and the LEFT / RIGHT buttons together */
+  var meterEl = $('tilt-meter'), meterText = meterEl.querySelector('b'), meterL = meterEl.querySelector('.tp-l'), meterR = meterEl.querySelector('.tp-r'), meterPct = 0;
+  function updateMeter() {
+    if (touchEl.hidden) return;
+    var pct = Math.round(touchSteer() * 100), a = Math.abs(pct);
+    if (pct === meterPct) return;
+    meterPct = pct;
+    meterL.style.transform = 'scaleX(' + (pct < 0 ? a / 100 : 0) + ')';
+    meterR.style.transform = 'scaleX(' + (pct > 0 ? a / 100 : 0) + ')';
+    meterEl.style.setProperty('--sev', a < 45 ? '#6dff8f' : a < 80 ? '#ffe14a' : '#ff5a4d');
+    meterText.textContent = pct ? (pct < 0 ? 'LEFT ' : 'RIGHT ') + a + '%' : 'CENTER';
+    meterEl.setAttribute('aria-valuenow', pct);
+    meterEl.setAttribute('aria-valuetext', meterText.textContent);
   }
   function showTilt() {
     var b = $('btn-tilt');
@@ -1585,7 +1713,7 @@
   function setTilt(on) {
     clearTimeout(tilt.timer);
     window.removeEventListener('deviceorientation', onTilt);
-    tilt.on = on; tilt.seen = false; tilt.steer = 0;
+    tilt.on = on; tilt.seen = false; tilt.dip = tilt.steer = 0;
     if (on) {
       window.addEventListener('deviceorientation', onTilt);
       tilt.timer = setTimeout(function () { setTilt(false); toast('No tilt sensor found. Use LEFT and RIGHT.'); }, 2500);
@@ -1671,10 +1799,25 @@
     return 'ZXC + Q + V + B';
   }
 
+  /* The lobby is rebuilt whenever a phone or gamepad comes or goes; keep a half-typed name, its cursor, and keyboard focus */
+  function keepFocus() {
+    var el = document.activeElement, sel = null, text = '', from = 0, to = 0;
+    if (el && lobbyEl.contains(el)) {
+      ['name', 'color', 'top'].forEach(function (n) { if (el.dataset[n] !== undefined && (n === 'name' || el.matches(':focus-visible'))) sel = '[data-' + n + '="' + el.dataset[n] + '"]'; });
+      if (typing()) { text = el.value; from = el.selectionStart; to = el.selectionEnd; }
+    }
+    return function () {
+      var now = sel && lobbyEl.querySelector(sel);
+      if (!now) return;
+      now.focus({ preventScroll: true });
+      if (now.tagName === 'INPUT') { now.value = text; now.setSelectionRange(from, to); }
+    };
+  }
+
   function refreshLobby() {
     if (G.mode !== 'lobby') return;
     var tracks = window.GameTracks.list;
-    var html = [];
+    var html = [], keep = keepFocus();
     html.push('<button id="btn-start-race" type="button">PLAY NOW \u2014 START ' + cfg.humans + 'P RACE!</button>');
     html.push('<div class="sb-row">');
     html.push('<button id="btn-touch" type="button" class="sb-toggle" aria-pressed="' + touchPadEnabled + '">Touch Pad: ' + (touchPadEnabled ? 'ON' : 'OFF') + '</button>');
@@ -1703,21 +1846,57 @@
     var slots = Math.max(MIN_RACERS, cfg.humans);
     html.push('<div class="sb-slots" data-cols="' + (slots > 4 ? 3 : 2) + '">');
     for (var s = 0; s < slots; s++) {
-      var isHuman = s < cfg.humans;
-      var ag = autoGas(s);
+      if (s >= cfg.humans) {
+        html.push(
+          '<div class="sb-slot"><div class="sb-slot-info">' +
+            '<b><i class="sb-dot" style="background:' + RACERS[s].color + '"></i> ' + RACERS[s].cpu + ' (CPU)</b>' +
+            '<span>AI Rival</span>' +
+          '</div></div>'
+        );
+        continue;
+      }
+      var look = riderLook(s), tag = 'P' + (s + 1);
       html.push(
-        '<div class="sb-slot" style="border-color:' + (isHuman ? RACERS[s].color : 'rgba(255,255,255,.15)') + '">' +
-          '<div class="sb-slot-info">' +
-            '<b><i class="sb-dot" style="background:' + RACERS[s].color + '"></i> ' + (isHuman ? 'P' + (s + 1) : RACERS[s].cpu + ' (CPU)') + '</b>' +
-            '<span>' + (isHuman ? slotDeviceLabel(s) : 'AI Rival') + '</span>' +
+        '<div class="sb-slot sb-human" style="border-color:' + look.color + '">' +
+          '<div class="sb-id"><b>' + tag + '</b>' +
+            '<input class="sb-name" type="text" data-name="' + s + '" maxlength="' + NAME_MAX + '" value="' + esc(riderName(s)) + '" placeholder="' + tag + '" aria-label="' + tag + ' name" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done">' +
           '</div>' +
-          (isHuman ? '<button type="button" class="sb-mini" data-auto="' + s + '">' + (ag ? 'Auto-Gas: ON' : 'Auto-Gas: OFF') + '</button>' : '') +
+          '<div class="sb-look">' +
+            '<button type="button" class="sb-mini sb-swatch" data-color="' + s + '" style="background:' + look.color + '" title="Change color" aria-label="' + tag + ' color: ' + (COLOR_LABEL[look.color] || 'Custom') + '"></button>' +
+            '<button type="button" class="sb-mini" data-top="' + s + '" title="Change hat" aria-label="' + tag + ' hat: ' + TOP_LABEL[look.top] + '">' + TOP_LABEL[look.top] + '</button>' +
+            '<button type="button" class="sb-mini" data-auto="' + s + '">Auto-Gas: ' + (autoGas(s) ? 'ON' : 'OFF') + '</button>' +
+          '</div>' +
+          '<div class="sb-slot-info"><span>' + slotDeviceLabel(s) + '</span></div>' +
         '</div>'
       );
     }
     html.push('</div>');
 
     lobbyEl.innerHTML = html.join('');
+    keep();
+
+    lobbyEl.querySelectorAll('[data-name]').forEach(function (box) {
+      var sl = Number(box.dataset.name);
+      box.onfocus = function () { box.select(); };
+      box.oninput = function () { editRider(sl, 'name', cleanName(box.value)); };
+      box.onblur = function () { box.value = riderName(sl); };
+    });
+    lobbyEl.querySelectorAll('[data-color]').forEach(function (btn) {
+      btn.onclick = function () {
+        var sl = Number(btn.dataset.color);
+        editRider(sl, 'color', COLORS[(COLORS.indexOf(riderLook(sl).color) + 1) % COLORS.length]);
+        Sound.play('click');
+        refreshLobby();
+      };
+    });
+    lobbyEl.querySelectorAll('[data-top]').forEach(function (btn) {
+      btn.onclick = function () {
+        var sl = Number(btn.dataset.top);
+        editRider(sl, 'top', TOPS[(TOPS.indexOf(riderLook(sl).top) + 1) % TOPS.length]);
+        Sound.play('click');
+        refreshLobby();
+      };
+    });
 
     lobbyEl.querySelectorAll('[data-humans]').forEach(function (btn) {
       btn.onclick = function () {
@@ -1788,6 +1967,7 @@
 
   function startRace() {
     Sound.unlock();
+    if (typing()) document.activeElement.blur();
     G.paused = false;
     pauseEl.hidden = true;
     $('results').hidden = true;
@@ -1808,7 +1988,7 @@
     var ranked = rankAll();
     var medals = ['1ST', '2ND', '3RD', '4TH', '5TH', '6TH'];
     var melonKing = ranked.slice().sort(function (a, b) { return b.melons - a.melons; })[0];
-    var sharkKing = ranked.slice().sort(function (a, b) { return b.zaps - a.zaps; })[0];
+    var sharkKing = ranked.slice().sort(function (a, b) { return b.sharks - a.sharks; })[0];
     var coinKing = ranked.slice().sort(function (a, b) { return b.coins - a.coins; })[0];
 
     var rows = ranked.map(function (k, idx) {
@@ -1816,8 +1996,8 @@
         '<div class="sb-res-row" data-rank="' + (idx + 1) + '">' +
           '<div class="sb-res-medal" style="color:' + MEDAL[idx] + '">' + medals[idx] + '</div>' +
           '<div>' +
-            '<strong><i class="sb-dot" style="background:' + k.look.color + '"></i> ' + k.name + '</strong>' +
-            '<div class="sb-res-meta">' + k.coins + ' coins · ' + k.melons + ' watermelons · ' + k.zaps + ' shark zaps</div>' +
+            '<strong><i class="sb-dot" style="background:' + k.look.color + '"></i> ' + esc(k.name) + '</strong>' +
+            '<div class="sb-res-meta">' + k.coins + ' coins · ' + k.melons + ' watermelons · ' + k.sharks + ' shark zaps</div>' +
           '</div>' +
           '<div class="sb-res-score">' + num(k.score) + ' pts</div>' +
         '</div>'
@@ -1825,10 +2005,10 @@
     }).join('');
 
     var awards = [
-      '<span class="sb-award">Wave Champion: ' + ranked[0].name + '</span>',
-      melonKing && melonKing.melons > 0 ? '<span class="sb-award">Melon Muncher: ' + melonKing.name + ' (' + melonKing.melons + ')</span>' : '',
-      sharkKing && sharkKing.zaps > 0 ? '<span class="sb-award">Shark Zapper: ' + sharkKing.name + ' (' + sharkKing.zaps + ')</span>' : '',
-      coinKing && coinKing.coins > 0 ? '<span class="sb-award">Coin Magnet: ' + coinKing.name + ' (' + coinKing.coins + ')</span>' : ''
+      '<span class="sb-award">Wave Champion: ' + esc(ranked[0].name) + '</span>',
+      melonKing && melonKing.melons > 0 ? '<span class="sb-award">Melon Muncher: ' + esc(melonKing.name) + ' (' + melonKing.melons + ')</span>' : '',
+      sharkKing && sharkKing.sharks > 0 ? '<span class="sb-award">Shark Zapper: ' + esc(sharkKing.name) + ' (' + sharkKing.sharks + ')</span>' : '',
+      coinKing && coinKing.coins > 0 ? '<span class="sb-award">Coin Magnet: ' + esc(coinKing.name) + ' (' + coinKing.coins + ')</span>' : ''
     ].filter(Boolean).join('');
 
     var resEl = $('results');
@@ -1911,6 +2091,7 @@
       step(dt);
       syncPhoneHud(dt);
     }
+    updateMeter();
     render();
   }
   requestAnimationFrame(frame);
