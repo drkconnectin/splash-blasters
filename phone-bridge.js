@@ -132,6 +132,21 @@
     n => alphabet[n % alphabet.length]).join('');
   const roomId = code => 'splash-blasters-room-' + code;
   const clamp = (n, low = -1, high = 1) => Math.max(low, Math.min(high, Number(n) || 0));
+  const colors = ['#ff3b5c', '#ffc91f', '#9b5cff', '#35d66b', '#ff7a1f', '#22d3ee'];
+  const tops = ['mohawk', 'bunny', 'duck', 'leaf'];
+  const sensitivity = {Gentle:16, Normal:26, Strong:42};
+  const peerOptions = {config:{iceServers:[
+    {urls:'stun:stun.l.google.com:19302'},
+    {urls:'stun:stun1.l.google.com:19302'},
+    {urls:'stun:stun.cloudflare.com:3478'}
+  ]}};
+  function cleanProfile(data) {
+    return {
+      name:typeof data?.name === 'string' ? data.name.trim().slice(0,14) : '',
+      color:colors.includes(data?.color) ? data.color : '',
+      top:tops.includes(data?.top) ? data.top : tops[0]
+    };
+  }
   function channel(code) {
     try { return new BroadcastChannel(roomId(code)); }
     catch { return null; }
@@ -145,10 +160,78 @@
     return {active:false, roomCode:''};
   }
 
+
+  // Minimal MQTT 3.1.1 over WSS relay fallback for strict/cellular NATs when WebRTC ICE stalls.
+  function openRelay(subTopic, onMsg, onOpen) {
+    let ws, ping, closed = false;
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    const u16 = n => [(n >> 8) & 255, n & 255];
+    const strBytes = s => { const b = enc.encode(s); return [...u16(b.length), ...b]; };
+    function pack(type, payload) {
+      let n = payload.length, rem = [];
+      do { let d = n % 128; n = Math.floor(n / 128); if (n > 0) d |= 128; rem.push(d); } while (n > 0);
+      return new Uint8Array([type, ...rem, ...payload]);
+    }
+    let buf = new Uint8Array(0);
+    function parse(chunk) {
+      const next = new Uint8Array(buf.length + chunk.length);
+      next.set(buf); next.set(chunk, buf.length); buf = next;
+      while (buf.length >= 2) {
+        let mul = 1, val = 0, idx = 1, byte;
+        do {
+          if (idx >= buf.length) return;
+          byte = buf[idx++]; val += (byte & 127) * mul; mul *= 128;
+        } while (byte & 128);
+        if (buf.length < idx + val) return;
+        const head = buf[0], body = buf.subarray(idx, idx + val);
+        buf = buf.subarray(idx + val);
+        const ptype = head >> 4;
+        if (ptype === 2) {
+          ws.send(pack(0x82, [0, 1, ...strBytes(subTopic), 0]));
+          onOpen?.();
+        } else if (ptype === 3) {
+          const tlen = (body[0] << 8) | body[1];
+          const off = 2 + tlen + ((head & 6) ? 2 : 0);
+          try { onMsg(JSON.parse(dec.decode(body.subarray(off)))); } catch {}
+        }
+      }
+    }
+    try {
+      ws = new WebSocket('wss://broker.emqx.io:8084/mqtt', ['mqtt']);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        if (closed) return ws.close();
+        const cid = 'sb-' + randomId(12);
+        ws.send(pack(0x10, [...strBytes('MQTT'), 4, 2, 0, 30, ...strBytes(cid)]));
+        ping = setInterval(() => { if (ws?.readyState === 1) ws.send(new Uint8Array([0xc0, 0])); }, 20000);
+      };
+      ws.onmessage = e => { if (!closed) parse(new Uint8Array(e.data)); };
+    } catch { return null; }
+    return {
+      pub(topic, obj) {
+        if (closed || !ws || ws.readyState !== 1) return false;
+        const payload = enc.encode(JSON.stringify(obj));
+        ws.send(pack(0x30, [...strBytes(topic), ...payload]));
+        return true;
+      },
+      close() {
+        closed = true; clearInterval(ping);
+        try { ws?.close(); } catch {}
+      }
+    };
+  }
+
   function createHost({onPlayersChange, onInput} = {}) {
     const roomCode = randomId(4);
     const local = channel(roomCode);
     const links = new Map();
+    const relayIn = 'sb/v1/' + roomCode + '/in';
+    const relayOut = id => 'sb/v1/' + roomCode + '/out/' + id;
+    const relay = openRelay(relayIn, data => {
+      if (destroyed || !data?.from) return;
+      if (data.type === 'join' || (data.type === 'hello' && !links.has(data.from))) join(data.from, 'relay', data.profile);
+      else receive(links.get(data.from), data);
+    }, () => { if (host.status === 'connecting') notify('ready'); });
     let peer, retry, destroyed = false, delay = 1000;
     const host = {
       roomCode, joinUrl:location.origin + location.pathname + '?controller=' + roomCode,
@@ -170,6 +253,7 @@
         clearTimeout(retry);
         for (const link of links.values()) leave(link);
         local?.close();
+        relay?.close();
         peer?.destroy();
       }
     };
@@ -184,10 +268,10 @@
       link.player.connected = false;
       host.players = host.players.filter(p => p !== link.player);
       link.send({type:'bye'});
-      link.conn?.close();
+      if (link.conn && link.conn !== 'relay') link.conn.close();
       notify();
     }
-    function join(id, conn) {
+    function join(id, conn, profile) {
       if (destroyed) return;
       const existing = links.get(id);
       if (existing && existing.conn === conn) {
@@ -195,22 +279,25 @@
         return;
       }
       if (existing) leave(existing);
+      const isPeer = conn && conn !== 'relay';
       const send = msg => {
         if (!conn) local.postMessage({...msg,to:id});
+        else if (conn === 'relay') relay?.pub(relayOut(id), msg);
         else if (conn.open) conn.send(msg);
       };
-      const slot = [0,1,2,3].find(i => !host.players.some(p => p.slot === i));
+      const slot = [0,1,2,3,4,5].find(i => !host.players.some(p => p.slot === i));
       if (slot === undefined) {
         send({type:'full'});
-        if (conn) setTimeout(() => conn.close(), 500);
+        if (isPeer) setTimeout(() => conn.close(), 500);
         return;
       }
-      const player = {slot, peerId:id, name:'Player ' + (slot+1), connected:true,
+      const player = {slot, peerId:id, connected:true,
         steer:0, throttle:0, boost:false, shoot:false, tiltActive:false};
+      applyProfile(player, profile);
       const link = {id, conn, send, player, last:Date.now()};
       links.set(id, link);
       host.players = [...host.players, player].sort((a,b) => a.slot-b.slot);
-      if (conn) {
+      if (isPeer) {
         conn.on('data', msg => receive(link, msg));
         conn.on('close', () => leave(link));
         conn.on('error', () => leave(link));
@@ -218,9 +305,23 @@
       send({type:'welcome',slot});
       notify();
     }
+    function applyProfile(player, data) {
+      const profile = cleanProfile(data);
+      player.name = profile.name || 'Player ' + (player.slot+1);
+      player.color = profile.color || colors[player.slot];
+      player.top = profile.top;
+    }
     function receive(link, msg) {
       if (!link || links.get(link.id) !== link) return;
       if (msg?.type === 'bye') return leave(link);
+      if (msg?.type === 'hello' || msg?.type === 'profile') {
+        link.last = Date.now();
+        const hello = msg.type === 'hello';
+        applyProfile(link.player, hello ? msg.profile : msg);
+        if (hello) link.send({type:'welcome',slot:link.player.slot});
+        notify();
+        return;
+      }
       if (msg?.type !== 'input') return;
       link.last = Date.now();
       const p = link.player;
@@ -230,7 +331,7 @@
     }
     if (local) local.onmessage = ({data}) => {
       if (!data?.from) return;
-      if (data.type === 'join') join(data.from);
+      if (data.type === 'join') join(data.from, undefined, data.profile);
       else receive(links.get(data.from), data);
     };
     const timer = setInterval(() => {
@@ -259,7 +360,7 @@
       const previous = peer;
       peer = null;
       previous?.destroy();
-      try { peer = new window.Peer(roomId(roomCode)); }
+      try { peer = new window.Peer(roomId(roomCode), peerOptions); }
       catch { return recover(); }
       const current = peer;
       peer.on('open', () => {
@@ -270,10 +371,12 @@
         notify('ready');
       });
       peer.on('connection', conn => {
-        conn.on('open', () => {
+        const accept = () => {
           if (current === peer && !destroyed) join(conn.peer, conn);
           else conn.close();
-        });
+        };
+        if (conn.open) accept();
+        else conn.on('open', accept);
       });
       peer.on('disconnected', () => { if (current === peer) recover('connecting'); });
       peer.on('close', () => { if (current === peer) recover(); });
@@ -286,46 +389,84 @@
   }
 
   // Probe the same origin first. Only one transport can accept a slot per attempt.
-  function connect(code, receive, failed) {
-    let local = channel(code), peer, conn, closed = false, last = Date.now();
+  function connect(code, profile, receive, failed) {
+    let local = channel(code), peer, conn, relay, relayActive = false, closed = false, last = Date.now();
     const id = 'local-' + randomId(16);
+    const relayIn = 'sb/v1/' + code + '/in';
+    const relayOut = 'sb/v1/' + code + '/out/' + id;
+    let helloTimer, relayTimer, welcomed = false;
+    function startRelay() {
+      if (closed || welcomed || relay) return;
+      relay = openRelay(relayOut, msg => {
+        if (closed) return;
+        if (!welcomed) {
+          relayActive = true;
+          try { peer?.destroy(); } catch {}
+          peer = null; conn = null;
+        }
+        message(msg);
+      }, () => {
+        if (closed || welcomed) return;
+        const sendHello = () => { if (!closed && !welcomed) relay?.pub(relayIn, {type:'hello', from:id, profile}); };
+        clearInterval(helloTimer);
+        helloTimer = setInterval(sendHello, 600);
+        sendHello();
+      });
+    }
     const watchdog = setInterval(() => {
-      if (Date.now() - last > 8000) fail();
-    }, 1000);
+      if (Date.now() - last >= 15000) fail();
+    }, 500);
     const remote = setTimeout(() => {
       // Release any late local assignment before trying the network.
       local?.postMessage({from:id,type:'bye'});
       local?.close();
       local = null;
-      if (!window.Peer) return fail();
-      try { peer = new window.Peer(); } catch { return fail(); }
+      relayTimer = setTimeout(startRelay, 1600);
+      if (!window.Peer) return startRelay();
+      try { peer = new window.Peer(undefined, peerOptions); } catch { return startRelay(); }
       peer.on('open', () => {
         if (closed || conn) return;
-        conn = peer.connect(roomId(code), {reliable:true});
+        conn = peer.connect(roomId(code), {reliable:true, serialization:'json'});
         if (!conn) return fail();
         conn.on('data', message);
         conn.on('error', fail);
         conn.on('close', fail);
+        const hello = () => send({type:'hello', profile});
+        function begin() {
+          if (closed || welcomed || helloTimer) return;
+          helloTimer = setInterval(hello, 600);
+          hello();
+        }
+        if (conn.open) begin();
+        else conn.on('open', begin);
       });
-      peer.on('error', () => { if (!conn?.open) fail(); });
-      peer.on('close', fail);
+      peer.on('error', () => { if (!conn?.open && !relayActive) startRelay(); });
+      peer.on('close', () => { if (!relayActive && !welcomed) startRelay(); });
     }, local ? 350 : 0);
     if (local) {
       local.onmessage = ({data}) => {
         if (local && data?.to === id) message(data);
       };
-      local.postMessage({from:id,type:'join'});
+      local.postMessage({from:id,type:'join',profile});
     }
     function message(msg) {
       if (closed || !msg) return;
-      clearTimeout(remote);
+      if (msg.type === 'bye' || msg.type === 'full') return fail(msg.type);
+      if (msg.type === 'welcome') {
+        if (welcomed) return;
+        welcomed = true;
+        clearInterval(helloTimer);
+        clearTimeout(remote);
+      }
+      // Pulses and HUD traffic cannot confirm a slot or extend the join deadline.
+      if (!welcomed) return;
       last = Date.now();
-      if (msg.type === 'bye' || msg.type === 'full') fail(msg.type);
-      else receive(msg);
+      receive(msg);
     }
     function send(msg) {
       if (closed) return;
       if (local) local.postMessage({...msg,from:id});
+      else if (relayActive && relay) relay.pub(relayIn, {...msg,from:id});
       else if (conn?.open) conn.send(msg);
     }
     function close() {
@@ -333,8 +474,11 @@
       send({type:'bye'});
       closed = true;
       clearInterval(watchdog);
+      clearInterval(helloTimer);
       clearTimeout(remote);
+      clearTimeout(relayTimer);
       local?.close();
+      relay?.close();
       peer?.destroy();
     }
     function fail(reason) {
@@ -350,7 +494,12 @@
       <strong>SPLASH <em>BLASTERS</em></strong>
       <label>Room code<input maxlength="4" placeholder="ABCD" autocapitalize="characters"
         autocomplete="off" spellcheck="false" enterkeyhint="go"></label>
-      <button>Join</button>
+      <div class="sb-profile">
+        <label>Name<input maxlength="14" placeholder="Player" autocomplete="off" enterkeyhint="done"></label>
+        <button type="button" class="sb-color">Color <i></i></button>
+        <button type="button" class="sb-top">Hat <b></b></button>
+      </div>
+      <button type="submit">Join</button>
       <span role="status">Enter the code on the TV</span>
     </form>
     <div class="sb-race" hidden>
@@ -361,6 +510,7 @@
         <div>Score<b data-stat="score">0</b></div>
         <div>🍉<b data-stat="watermelons" aria-label="Watermelons">0</b></div>
         <div>Coins<b data-stat="coins">0</b></div>
+        <button class="sb-edit" aria-expanded="false">Edit</button>
       </div>
       <div class="sb-energy">Boost<div><i></i></div><b>0%</b></div>
       <div class="sb-wheel">
@@ -378,6 +528,10 @@
             <path d="M130 91q10-11 20-4t20-4M133 99q8-10 17-4t17-4" fill="none" stroke="currentColor" stroke-width="5"/>
           </g>
         </svg>
+      </div>
+      <div class="sb-meter"><span>Tilt</span><div><i></i></div><b>0%</b></div>
+      <div class="sb-presets" role="group" aria-label="Tilt sensitivity">
+        ${Object.keys(sensitivity).map(label => `<button>${label}</button>`).join('')}
       </div>
       <div class="sb-options">
         <button class="sb-tilt" aria-pressed="false" aria-label="Enable tilt steering">Enable tilt</button>
@@ -416,9 +570,66 @@
     const form = find('form'), race = find('.sb-race'), input = find('input');
     const status = find('[role=status]'), tilt = find('.sb-tilt'), auto = find('.sb-auto');
     const gas = find('[data-key=gas]'), bars = find('.sb-bars');
+    const meter = find('.sb-meter i'), percent = find('.sb-meter b');
+    const editor = find('.sb-profile'), edit = find('.sb-edit'), name = find('.sb-profile input');
+    const presets = el.querySelectorAll('.sb-presets button');
     const held = new Map();
     let link, retry, online = false, autoGas = true, disposed = false;
     let active = false, raw = 0, neutral = 0, axis, steer = 0, target = 0, sensorTimer;
+
+    let settings;
+    try { settings = JSON.parse(localStorage.getItem('sb_controller')); } catch {}
+    const profile = cleanProfile(settings);
+    let preset = Object.keys(sensitivity).includes(settings?.preset) ? settings.preset : 'Normal';
+    let slot = 0;
+    function save() {
+      try { localStorage.setItem('sb_controller', JSON.stringify({...profile, preset})); } catch {}
+    }
+    function renderProfile() {
+      const color = profile.color || colors[slot];
+      el.style.setProperty('--rider', color);
+      find('.sb-color').setAttribute('aria-label', 'Color: ' +
+        ['Red','Yellow','Purple','Green','Orange','Cyan'][colors.indexOf(color)]);
+      find('.sb-top b').textContent = profile.top[0].toUpperCase() + profile.top.slice(1);
+    }
+    function syncProfile() {
+      renderProfile();
+      if (online) link.send({type:'profile', ...profile, color:profile.color || colors[slot]});
+    }
+    function updateProfile() {
+      save();
+      syncProfile();
+    }
+    name.value = profile.name;
+    name.oninput = () => {
+      profile.name = name.value.trim();
+      updateProfile();
+    };
+    find('.sb-color').onclick = () => {
+      profile.color = colors[(colors.indexOf(profile.color || colors[slot])+1) % colors.length];
+      updateProfile();
+    };
+    find('.sb-top').onclick = () => {
+      profile.top = tops[(tops.indexOf(profile.top)+1) % tops.length];
+      updateProfile();
+    };
+    edit.onclick = () => {
+      editor.hidden = !editor.hidden;
+      edit.textContent = editor.hidden ? 'Edit' : 'Done';
+      edit.setAttribute('aria-expanded', String(!editor.hidden));
+    };
+    renderProfile();
+    function renderSensitivity() {
+      for (const button of presets)
+        button.setAttribute('aria-pressed', String(button.textContent === preset));
+    }
+    for (const button of presets) button.onclick = () => {
+      preset = button.textContent;
+      renderSensitivity();
+      save();
+      if (active) updateTarget();
+    };
+    renderSensitivity();
 
     function transmit() {
       if (!online) return;
@@ -426,6 +637,11 @@
       const touch = Number(keys.has('right')) - Number(keys.has('left'));
       const value = touch || (active ? steer : 0);
       bars.style.transform = 'rotate(' + value*27 + 'deg)';
+      const pct = Math.round(value * 100);
+      meter.style.width = Math.abs(pct)/2 + '%';
+      meter.style.left = 50 + Math.min(0,pct)/2 + '%';
+      const label = (pct < 0 ? '◀ ' : '') + Math.abs(pct) + '%' + (pct > 0 ? ' ▶' : '');
+      if (percent.textContent !== label) percent.textContent = label;
       link.send({type:'input', steer:value, throttle:+(autoGas || keys.has('gas')),
         boost:keys.has('boost'), shoot:keys.has('shoot'), tiltActive:active});
     }
@@ -477,8 +693,11 @@
         tilt.textContent = 'Tilt ON';
         tilt.setAttribute('aria-pressed', 'true');
       }
+      updateTarget();
+    }
+    function updateTarget() {
       const delta = raw - neutral;
-      target = Math.sign(delta) * clamp((Math.abs(delta)-3)/27, 0);
+      target = Math.sign(delta) * clamp((Math.abs(delta)-3)/(sensitivity[preset]-3), 0);
     }
     function stopTilt(label) {
       clearTimeout(sensorTimer);
@@ -527,7 +746,10 @@
         form.hidden = true;
         race.hidden = false;
         find('.sb-badge b').textContent = 'P' + (msg.slot+1);
-        el.style.setProperty('--rider', ['#49faff','#ff627c','#ffdd45','#86ff64'][msg.slot]);
+        slot = msg.slot;
+        editor.hidden = true;
+        race.appendChild(editor);
+        syncProfile();
         transmit();
       } else if (msg.type === 'hud' && msg.hud) hud(msg.hud);
     }
@@ -536,6 +758,12 @@
       online = false;
       link?.close();
       releaseAll();
+      if (editor.parentNode === race) {
+        form.insertBefore(editor, find('[type=submit]'));
+        editor.hidden = false;
+        edit.textContent = 'Edit';
+        edit.setAttribute('aria-expanded', 'false');
+      }
       form.hidden = false;
       race.hidden = true;
     }
@@ -548,7 +776,7 @@
       }
       input.blur();
       status.textContent = 'Connecting to ' + code + '…';
-      link = connect(code, receive, reason => {
+      link = connect(code, profile, receive, reason => {
         reset();
         if (reason === 'full') status.textContent = 'Room full · Try another code';
         else {

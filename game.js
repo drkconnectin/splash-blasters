@@ -410,7 +410,8 @@
   /* A field counts only when it is non-empty and new, so a repeated update cannot undo an edit made in the lobby */
   function phoneProfile(p) {
     var got = cleanRider(p);
-    if (/^Player \d+$/.test(got.name)) delete got.name; /* the bridge's stock label, not a chosen name */
+    /* the bridge's stock label means no name was chosen, or that it was cleared on the phone */
+    if (/^Player \d+$/.test(got.name)) { delete got.name; delete phoneSent[p.slot].name; delete phoneRider[p.slot].name; }
     Object.keys(got).forEach(function (f) {
       if (phoneSent[p.slot][f] === got[f]) return;
       phoneSent[p.slot][f] = phoneRider[p.slot][f] = got[f];
@@ -1314,7 +1315,7 @@
       if (!P(k.x, k.y, k.z + 5) || PD < 2 || PD > 95) return;
       var size = clamp(PS * 0.8, Math.max(9, 12 * u), Math.max(10, (k.slot === v.slot ? 16 : 22) * u));
       c.font = '900 ' + size.toFixed(1) + 'px ' + FONT;
-      var w = c.measureText(k.name).width + size * 1.2, h = size * 1.55;
+      var w = Math.min(c.measureText(k.name).width + size * 1.2, v.w * 0.45), h = size * 1.55;
       if (PX + w / 2 > 0 && PX - w / 2 < v.w) tags.push({ k: k, d: PD, x: PX, y: PY - h, y0: PY - h, w: w, h: h, size: size });
     });
     tags.sort(function (a, b) { return a.d - b.d; });
@@ -1326,10 +1327,14 @@
     });
     for (var n = tags.length - 1; n >= 0; n--) {
       var t = tags[n], s = t.k.slot, up = v.lift[s] || 0; v.lift[s] = up += (t.y0 - t.y - up) * 0.2;
-      plate(c, t.x - t.w / 2, t.y0 - up, t.w, t.h, t.h / 2, 'rgba(10,22,54,.84)', t.k.look.color);
+      /* step back where a pill would sit behind the rank, lap and score readouts */
+      var x0 = t.x - t.w / 2, y0 = t.y0 - up;
+      c.globalAlpha = y0 < 0 || x0 < 150 * u && y0 < 122 * u || x0 + t.w > v.w - 90 * u && y0 < 108 * u ? 0.3 : 1;
+      plate(c, x0, y0, t.w, t.h, t.h / 2, 'rgba(10,22,54,.84)', t.k.look.color);
       c.font = '900 ' + t.size.toFixed(1) + 'px ' + FONT; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#fff';
-      c.fillText(t.k.name, t.x, t.y0 - up + t.h * 0.53);
+      c.fillText(t.k.name, t.x, y0 + t.h * 0.53, t.w - t.size);
     }
+    c.globalAlpha = 1;
   }
 
   function setCam(v) {
@@ -1418,9 +1423,11 @@
     /* place */
     text(c, String(k.rank), p, p + 32 * u, 62 * u, MEDAL[k.rank - 1]); c.font = '900 ' + 62 * u + 'px ' + FONT; var rw = c.measureText(String(k.rank)).width;
     text(c, ORD[k.rank - 1], p + rw + 5 * u, p + 16 * u, 22 * u, MEDAL[k.rank - 1]);
-    /* the name badge grows with the name but stops short of the coin counter */
+    /* the name badge grows with the name but stops short of the coin counter and the Menu button */
     c.font = '900 ' + 14 * u + 'px ' + FONT;
-    var bdx = p + rw + 5 * u, bdw = clamp(c.measureText(k.name).width + 14 * u, 32 * u, Math.max(32 * u, Math.min(170 * u, w - bdx - p - 74 * u)));
+    var bdx = p + rw + 5 * u, room = Math.min(170 * u, w - bdx - p - 74 * u), menuX = (W - pauseBtn.offsetWidth) / 2 - v.x;
+    if (menuX > bdx && v.y + p + 31 * u < 8 + pauseBtn.offsetHeight) room = Math.min(room, menuX - bdx - 4);
+    var bdw = clamp(c.measureText(k.name).width + 14 * u, 32 * u, Math.max(32 * u, room));
     plate(c, bdx, p + 31 * u, bdw, 20 * u, 7 * u, k.look.color); text(c, k.name, bdx + bdw / 2, p + 41.5 * u, 14 * u, '#fff', 'center', 3 * u, bdw - 8 * u);
     /* lap and clock */
     text(c, 'LAP ' + clamp(k.lap, 1, LAPS) + '/' + LAPS, p, p + 78 * u, 21 * u, '#fff'); text(c, fmt(k.done ? k.time : G.raceT), p, p + 101 * u, 15 * u, '#cfe9ff');
@@ -1561,6 +1568,7 @@
       '#game .tp-mid-row button{flex:1 1 70px;min-width:0;padding:.3em .2em;font-size:12px}',
       '.tp-meter{padding:4px 6px 5px;border-radius:10px;border:2px solid rgba(121,237,255,.7);background:rgba(3,30,76,.78);text-align:center}',
       '.tp-meter b{display:block;font-size:12px;line-height:1.25;font-weight:900;white-space:nowrap;font-variant-numeric:tabular-nums}',
+      '@media(orientation:portrait) and (max-width:400px){.tp-meter{padding:4px 1px 5px}.tp-meter b{font-size:11px}}',
       '.tp-bar{position:relative;height:12px;border-radius:6px;overflow:hidden;background:rgba(255,255,255,.2)}',
       '.tp-bar i{position:absolute;top:0;bottom:0;width:50%;transform:scaleX(0);background:var(--sev,#6dff8f)}',
       '.tp-bar .tp-l{right:50%;transform-origin:right}',
@@ -1573,6 +1581,7 @@
       '.sb-res-list{display:flex;flex-direction:column;gap:.45em;margin-bottom:.9em;text-align:left}',
       '.sb-res-row{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto;align-items:center;gap:.6em;padding:.55em .8em;border-radius:.85em;background:rgba(6,44,104,.9);border:2px solid rgba(121,237,255,.35)}',
       '.sb-res-row[data-rank="1"]{border-color:#ffe14a;background:rgba(28,78,158,.95)}',
+      '.sb-res-row strong{overflow-wrap:anywhere}',
       '.sb-res-medal{font-size:1.3em;font-weight:950;text-align:center}',
       '.sb-res-meta{font-size:.78em;color:#bfeaff}',
       '.sb-res-score{font-weight:950;font-size:1.05em;color:#ffe14a;text-align:right}',
@@ -1701,9 +1710,9 @@
     meterL.style.transform = 'scaleX(' + (pct < 0 ? a / 100 : 0) + ')';
     meterR.style.transform = 'scaleX(' + (pct > 0 ? a / 100 : 0) + ')';
     meterEl.style.setProperty('--sev', a < 45 ? '#6dff8f' : a < 80 ? '#ffe14a' : '#ff5a4d');
-    meterText.textContent = pct ? (pct < 0 ? 'LEFT ' : 'RIGHT ') + a + '%' : 'CENTER';
+    meterText.textContent = pct ? (pct < 0 ? '\u25C0\uFE0E ' + a + '%' : a + '% \u25B6\uFE0E') : 'CENTER';
     meterEl.setAttribute('aria-valuenow', pct);
-    meterEl.setAttribute('aria-valuetext', meterText.textContent);
+    meterEl.setAttribute('aria-valuetext', pct ? (pct < 0 ? 'Left ' : 'Right ') + a + '%' : 'Center');
   }
   function showTilt() {
     var b = $('btn-tilt');
