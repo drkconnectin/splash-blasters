@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>SPLASH BLASTERS</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="controller.css">
+  <script defer src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script defer src="audio.js"></script>
+  <script defer src="tracks.js"></script>
+  <script defer src="phone-bridge.js"></script>
+  <script defer src="game.js"></script>
+</head>
+<body>
+  <main id="game">
+    <canvas id="view" aria-label="SPLASH BLASTERS race"></canvas>
+    <header class="brand">
+      <h1>SPLASH <span>BLASTERS</span></h1>
+      <p>Split-screen jet ski racing. Keyboard, gamepad, or phone.</p>
+    </header>
+    <button id="btn-music" type="button">Music</button>
+    <aside id="phone-panel" data-state="connecting" aria-label="Join by phone">
+      <div id="qr"></div>
+      <div class="room">
+        <h2>Phone controller</h2>
+        <strong id="room-code" aria-label="Room code">····</strong>
+        <div id="phone-status" role="status">Connecting…</div>
+      </div>
+      <div id="join-url"></div>
+      <div class="actions">
+        <button id="btn-retry" type="button" hidden>Retry</button>
+        <button id="btn-open-phone" type="button">Open controller</button>
+      </div>
+    </aside>
+    <section id="results" aria-label="Race results" hidden></section>
+  </main>
+  <div id="controller-root" hidden></div>
+</body>
+</html>

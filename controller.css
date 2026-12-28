@@ -1,0 +1,207 @@
+.sb-pad, .sb-pad * {
+  box-sizing: border-box;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.sb-pad {
+  --gap: clamp(7px, 2vmin, 16px);
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  height: 100%;
+  height: 100dvh;
+  padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right))
+    max(14px, env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
+  overflow: hidden;
+  overscroll-behavior: none;
+  display: grid;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  color: white;
+  text-align: center;
+  text-transform: uppercase;
+  font: 900 15px/1.1 system-ui, sans-serif;
+  background:
+    repeating-radial-gradient(ellipse 90% 32% at 50% 112%, transparent 0 21px, #38e6ff12 22px 24px),
+    radial-gradient(ellipse at 50% 36%, #0cbac6, transparent 65%),
+    linear-gradient(#031b4b, #0069b4 48%, #00133c);
+}
+.sb-pad [hidden] { display: none !important }
+.sb-pad button, .sb-pad input {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 3px;
+  border-radius: 14px;
+  border: 2px solid #83e4ff99;
+  font: inherit;
+  text-transform: inherit;
+  color: inherit;
+  background: linear-gradient(#105599, #042659);
+  box-shadow: inset 0 2px #fff3, 0 4px #001237;
+  cursor: pointer;
+}
+.sb-pad button:active, .sb-pad button.pressed {
+  transform: translateY(3px);
+  filter: brightness(1.25);
+  box-shadow: inset 0 3px 10px #051c5555;
+}
+.sb-pad .sb-join {
+  place-self: center;
+  display: grid;
+  gap: clamp(9px, 3vh, 24px);
+  width: min(95%, 380px);
+  letter-spacing: .08em;
+}
+.sb-join strong {
+  font-size: clamp(26px, 8vmin, 37px);
+  font-style: italic;
+  letter-spacing: -.06em;
+  text-shadow: 0 4px #002353;
+}
+.sb-join em { color: #ffde42 }
+.sb-join input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  background: #031941;
+  color: #fff;
+  font-size: clamp(30px, 9vh, 56px);
+  text-align: center;
+  letter-spacing: .25em;
+  text-indent: .25em;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+.sb-join button, .sb-pad [data-key="boost"] {
+  color: #651b0b;
+  background: linear-gradient(#fff583, #ffbf0d 48%, #ff7416);
+  border-color: #fff290;
+  box-shadow: inset 0 4px #fff6, 0 5px #c74204, 0 8px #001a44;
+}
+.sb-join button { font-size: 26px; padding: 10px }
+.sb-join span { font-size: 12px; text-shadow: 0 2px #002353 }
+.sb-race {
+  display: grid;
+  width: min(100%, 1000px);
+  justify-self: center;
+  grid-template: "hud" auto "energy" auto "wheel" minmax(0,1.25fr)
+    "options" minmax(48px,.36fr) "steer" minmax(0,.74fr) "actions" minmax(0,1.18fr) / 100%;
+  gap: var(--gap);
+}
+.sb-hud, .sb-energy {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  border-radius: 16px;
+  background: #001635dc;
+  color: #8cddff;
+  font-size: clamp(10px,2.7vmin,15px);
+  font-variant-numeric: tabular-nums;
+}
+.sb-hud {
+  grid-area: hud;
+  justify-content: space-between;
+  padding: 7px 3% 7px 7px;
+}
+.sb-hud b {
+  display: block;
+  color: #fff;
+  font-size: clamp(15px,4.6vmin,26px);
+}
+.sb-hud .sb-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--rider);
+  border-radius: 10px;
+  padding: 9px;
+}
+.sb-badge b { color: #021e4a; font-style: italic }
+.sb-badge i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #4aff92;
+  box-shadow: 0 0 0 2px #03284b;
+}
+.sb-energy { grid-area: energy; padding: 6px 12px; color: #ffe451 }
+.sb-energy div {
+  flex: 1;
+  background: #274575;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.sb-energy i {
+  display: block;
+  height: clamp(8px,2vmin,16px);
+  width: 0;
+  background: linear-gradient(90deg,#ff7317,#fff047);
+}
+.sb-energy b { width: 4ch }
+.sb-wheel { grid-area: wheel; min-height: 0; color: var(--rider) }
+.sb-wheel svg { width: 100%; height: 100%; display: block; overflow: visible }
+.sb-bars { transform-origin: 150px 87px; transition: transform 60ms linear }
+.sb-options, .sb-steer, .sb-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0,1fr);
+  gap: var(--gap);
+}
+.sb-options { grid-area: options; font-size: clamp(11px,3vmin,16px) }
+.sb-options button[aria-pressed="true"], .sb-options [data-key] {
+  background: #005059;
+  border-color: #56ffbd;
+  color: #95ffda;
+}
+.sb-options .sb-tilt[aria-pressed="false"] {
+  background: #fff;
+  color: #063168;
+}
+.sb-steer, .sb-actions {
+  font-size: clamp(20px,6.1vmin,44px);
+  font-style: italic;
+  letter-spacing: -.04em;
+}
+.sb-steer { grid-area: steer }
+.sb-actions { grid-area: actions }
+.sb-steer button, .sb-actions button { border-radius: clamp(18px,6vmin,38px) }
+.sb-actions button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.sb-actions svg { height: 42%; max-width: 75%; pointer-events: none }
+.sb-pad [data-key="shoot"] {
+  color: #003164;
+  background: linear-gradient(#a3fff9, #26edff 48%, #009fea);
+  border-color: #b2ffff;
+  box-shadow: inset 0 4px #fffa, 0 5px #0061b4, 0 8px #001a44;
+}
+@media (orientation: landscape) {
+  .sb-race {
+    grid-template: "hud hud hud" auto "energy energy energy" auto
+      "steer wheel actions" minmax(0,1fr) "steer options actions" minmax(44px,.48fr)
+      / 1fr 1.55fr 1fr;
+  }
+  .sb-steer, .sb-actions { grid-auto-flow: row; grid-auto-rows: minmax(0,1fr) }
+  .sb-actions button { flex-direction: row }
+  .sb-actions svg { width: 24%; height: auto }
+  .sb-options { grid-template-columns: repeat(2,minmax(0,1fr)); grid-auto-flow: row; grid-auto-rows: 1fr }
+  .sb-options .sb-auto[aria-pressed="true"] { grid-column: span 2 }
+}
+@media (orientation: landscape) and (max-height: 420px) {
+  .sb-pad { --gap: 6px }
+  .sb-hud { padding-block: 3px }
+  .sb-energy { padding-block: 3px }
+  .sb-options { font-size: 11px }
+  .sb-race { grid-template-rows: auto auto minmax(0,1fr) 82px }
+  .sb-steer, .sb-actions { font-size: clamp(16px,3.5vw,26px) }
+}
