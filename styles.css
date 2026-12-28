@@ -121,6 +121,15 @@ html, body {
   text-align: center;
 }
 
+#btn-close-phones { display: none; }
+
+/* Narrow screens: the phone panel is a sheet over the lobby, opened by its lobby button */
+@media (max-width: 979px) {
+  #game:not(.phones-open) #phone-panel { display: none; }
+  #phone-panel { left: var(--left); margin: 0 auto; z-index: 6; }
+  #game #btn-close-phones { display: block; grid-column: 1 / -1; }
+}
+
 @media (max-width: 480px), (max-height: 500px) {
   .brand p { font-size: .88em; }
   #phone-panel { padding: .7em; gap: .5em; max-height: 70%; }
